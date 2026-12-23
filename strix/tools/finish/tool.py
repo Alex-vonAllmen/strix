@@ -128,9 +128,9 @@ def _coverage_summary(agent_graph: dict[str, Any]) -> dict[str, Any]:
     if gaps:
         summary["coverage_gaps"] = [gap["detail"] for gap in gaps]
         summary["coverage_gap_warning"] = (
-            f"{len(gaps)} risk class(es) assigned to agents have no coverage entry and "
-            "will be published as unexamined. Record them (or a needs_follow_up row) "
-            "before the report goes out."
+            f"{len(gaps)} risk class(es) assigned to agents have no coverage entry naming "
+            "them and will be published as unexamined or unconfirmed. Record them with "
+            "risk_class set (or a needs_follow_up row) before the report goes out."
         )
     return summary
 

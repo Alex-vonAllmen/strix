@@ -27,6 +27,8 @@ from typing import Any
 
 from agents import RunContextWrapper, function_tool
 
+from strix.report.coverage import normalize_risk_class, risk_skill_names
+
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +170,16 @@ def _validate(
     return normalized, errors
 
 
+def _validate_risk_class(risk_class: str) -> tuple[str, list[str]]:
+    """Return the class as the skill list spells it, and any validation error."""
+    normalized = normalize_risk_class(risk_class)
+    known = risk_skill_names()
+    # An empty list means the skills could not be read, not that every class is wrong.
+    if normalized and known and normalized not in known:
+        return normalized, [f"Invalid risk_class: {risk_class!r}. Must be one of: {sorted(known)}"]
+    return normalized, []
+
+
 def _duplicate_of_locked(surface: str, risk_area: str) -> tuple[str, dict[str, Any]] | None:
     """Find an existing row for this exact surface and risk area.
 
@@ -196,10 +208,13 @@ def _record_impl(
     evidence: str,
     agent_id: str | None,
     agent_name: str | None,
+    risk_class: str = "",
 ) -> dict[str, Any]:
     normalized, errors = _validate(
         surface=surface, risk_area=risk_area, outcome=outcome, evidence=evidence
     )
+    normalized_class, class_errors = _validate_risk_class(risk_class)
+    errors.extend(class_errors)
     if errors:
         return {"success": False, "error": "Validation failed", "errors": errors}
 
@@ -209,6 +224,8 @@ def _record_impl(
         "outcome": normalized,
         "created_at": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
     }
+    if normalized_class:
+        entry["risk_class"] = normalized_class
     if evidence.strip():
         entry["evidence"] = evidence.strip()
     if agent_id:
@@ -348,6 +365,8 @@ def _list_impl(
             "outcome": entry.get("outcome", ""),
             "created_at": entry.get("created_at", ""),
         }
+        if entry.get("risk_class"):
+            listing["risk_class"] = entry["risk_class"]
         evidence = str(entry.get("evidence", ""))
         if evidence:
             listing["evidence"] = (
@@ -381,6 +400,7 @@ async def record_coverage(
     risk_area: str,
     outcome: str,
     evidence: str = "",
+    risk_class: str = "",
 ) -> str:
     """Record that you reviewed a surface, and how that review closed.
 
@@ -435,6 +455,12 @@ async def record_coverage(
             ``not_applicable``, and ``needs_follow_up``; recommended
             otherwise. Keep it to a sentence or two — name the control,
             the test performed, or the missing piece.
+        risk_class: The vulnerability skill this review belongs to, by its
+            skill name (e.g. ``"business_logic"``, ``"idor"``). Set it
+            whenever one of your assigned skills fits: the report uses it
+            to tell a tested class from an untested one. If a review covers
+            several classes, record one entry per class with its own
+            ``risk_area``. Leave it empty when no skill fits.
     """
     agent_id, agent_name = _caller_identity(ctx)
     result = await asyncio.to_thread(
@@ -445,6 +471,7 @@ async def record_coverage(
         evidence=evidence,
         agent_id=agent_id,
         agent_name=agent_name,
+        risk_class=risk_class,
     )
     return json.dumps(result, ensure_ascii=False, default=str)
 
