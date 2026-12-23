@@ -164,7 +164,7 @@ def render_system_prompt(
 def render_scope_prompt(system_prompt_context: dict[str, Any] | None) -> str:
     """Render only the per-run scope block that ends the system prompt."""
     prompt_dir = get_strix_resource_path("agents", _PROMPT_DIRNAME)
-    env = Environment(
+    env = Environment(  # nosemgrep - prompts, not HTML
         loader=FileSystemLoader(prompt_dir),
         autoescape=select_autoescape(enabled_extensions=(), default_for_string=False),
     )
