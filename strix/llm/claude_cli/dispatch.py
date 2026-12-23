@@ -50,6 +50,7 @@ from openai.types.responses import (
 )
 from openai.types.responses.response_usage import InputTokensDetails, OutputTokensDetails
 
+from strix.agents.prompt import CACHE_POINT
 from strix.llm.claude_cli import ClaudeCliLaneError, claude_cli_lane_model
 from strix.llm.claude_cli.sandbox_bridge import build_sandbox_bridge, sandbox_tool_names
 from strix.llm.claude_cli.server import build_tool_server, exposed_tool_names
@@ -203,8 +204,12 @@ def _system_prompt_option(instructions: Any) -> tuple[Any, str | None]:
     Returns ``(system_prompt, temp_path)``; ``temp_path`` is non-None only when a
     file was written and must be unlinked by the caller after the run. ``None``
     and empty prompts pass through unchanged (the SDK handles those inline).
+
+    Upstream marks cache boundaries in the prompt with ``CACHE_POINT``. Its own
+    providers strip it; this lane bypasses them, so it is removed here.
     """
     if isinstance(instructions, str) and instructions:
+        instructions = instructions.replace(CACHE_POINT, "")
         fd, path = tempfile.mkstemp(prefix="strix-sysprompt-", suffix=".txt")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
