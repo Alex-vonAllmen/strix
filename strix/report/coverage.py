@@ -97,7 +97,19 @@ _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
         "service worker",
         "cross origin state",
     ),
-    "business_logic": ("business logic", "logic flaw"),
+    "business_logic": (
+        "business logic",
+        "logic flaw",
+        "race",
+        "toctou",
+        "check then act",
+        "concurrent",
+        "idempotency",
+        "double submit",
+        "double approval",
+        "double processing",
+        "state machine",
+    ),
     "csrf": ("csrf", "cross site request forgery"),
     "header_injection": ("header injection", "host header", "crlf"),
     "http_request_smuggling": ("request smuggling", "desync"),
@@ -109,7 +121,13 @@ _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
         "data exposure",
     ),
     "insecure_deserialization": ("deserialization",),
-    "insecure_file_uploads": ("file upload",),
+    "insecure_file_uploads": (
+        "file upload",
+        "upload validation",
+        "attachment upload",
+        "attachment validation",
+        "magic byte",
+    ),
     "llm_prompt_injection": ("prompt injection",),
     "mass_assignment": ("mass assignment", "parameter binding"),
     "nosql_injection": ("nosql",),
@@ -132,7 +150,7 @@ _SKILL_PHRASINGS: dict[str, tuple[str, ...]] = {
         "cypher injection",
         "xpath injection",
     ),
-    "race_conditions": ("race condition", "toctou"),
+    "race_conditions": ("race condition", "toctou", "check then act"),
     "rce": ("rce", "remote code execution", "code execution", "command injection"),
     "semantic_confusion": (
         "semantic confusion",
@@ -178,7 +196,12 @@ def _skill_leaf(skill: str) -> str:
     return skill.rsplit("/", maxsplit=1)[-1].strip().lower()
 
 
-def _risk_skill_names() -> frozenset[str]:
+def normalize_risk_class(risk_class: str) -> str:
+    """Spell a risk class the way the skill list does ("SQL-Injection" -> "sql_injection")."""
+    return "_".join(_skill_leaf(risk_class).replace("-", " ").replace("_", " ").split())
+
+
+def risk_skill_names() -> frozenset[str]:
     """Bare names of every skill that denotes a vulnerability class."""
     try:
         entries = get_available_skills().get(_RISK_SKILL_CATEGORY, [])
@@ -232,9 +255,43 @@ def _skill_phrasings(skill: str) -> list[list[str]]:
 
 
 def _entry_is_about(entry: dict[str, Any], phrasings: list[list[str]]) -> bool:
-    """True when a ledger row plausibly concerns any phrasing of a risk class."""
-    haystack = _normalized(f"{entry.get('risk_area', '')} {entry.get('surface', '')}")
-    return any(all(term in haystack for term in terms) for terms in phrasings)
+    """True when a ledger row plausibly concerns any phrasing of a risk class.
+
+    A term has to start a word: "password" covers "passwords", but "rce" is not
+    in "brute force", which would hide a real gap.
+    """
+    words = _normalized(f"{entry.get('risk_area', '')} {entry.get('surface', '')}").split()
+    return any(
+        all(any(word.startswith(term) for word in words) for term in terms) for terms in phrasings
+    )
+
+
+def _entry_classes(entry: dict[str, Any], risk_skills: frozenset[str]) -> set[str]:
+    """Risk classes a ledger row counts for.
+
+    The class the agent declared decides. Rows without a valid one (older
+    ledgers, or an agent that left it out) are matched on their wording.
+    """
+    declared = normalize_risk_class(str(entry.get("risk_class") or ""))
+    if declared in risk_skills:
+        return {declared}
+    return {skill for skill in risk_skills if _entry_is_about(entry, _skill_phrasings(skill))}
+
+
+def _overlapping_rows(
+    skill: str, classified: list[tuple[dict[str, Any], set[str]]], carrier_ids: set[str]
+) -> int:
+    """Count rows that might concern *skill* although none is confirmed to.
+
+    Either the wording fits but the agent declared another class, or an agent
+    carrying the skill wrote a row that fits no known class at all.
+    """
+    phrasings = _skill_phrasings(skill)
+    return sum(
+        _entry_is_about(entry, phrasings)
+        or (not classes and str(entry.get("agent_id")) in carrier_ids)
+        for entry, classes in classified
+    )
 
 
 def skill_coverage_gaps(
@@ -246,32 +303,49 @@ def skill_coverage_gaps(
     observed independently of anything the agent later said. When no ledger
     row mentions that class, the class is unaccounted for — which is a very
     different report line from "tested, nothing found".
+
+    The detail says "unexamined" only when nothing in the ledger could be about
+    the class. Otherwise it gives the number of rows a reader should check.
     """
-    risk_skills = _risk_skill_names()
+    risk_skills = risk_skill_names()
     if not risk_skills:
         return []
 
     carriers: dict[str, list[str]] = {}
+    carrier_ids: dict[str, set[str]] = {}
     for agent in agents:
         for skill in agent["skills"]:
             leaf = _skill_leaf(skill)
             if leaf in risk_skills:
                 carriers.setdefault(leaf, []).append(str(agent["agent_name"]))
+                carrier_ids.setdefault(leaf, set()).add(str(agent["agent_id"]))
+
+    classified = [(entry, _entry_classes(entry, risk_skills)) for entry in entries]
 
     gaps: list[dict[str, Any]] = []
     for skill, agent_names in sorted(carriers.items()):
-        phrasings = _skill_phrasings(skill)
-        if any(_entry_is_about(entry, phrasings) for entry in entries):
+        if any(skill in classes for _, classes in classified):
             continue
+        assigned = (
+            f"Agent(s) {', '.join(sorted(set(agent_names)))} were assigned the '{skill}' skill"
+        )
+        overlapping = _overlapping_rows(skill, classified, carrier_ids[skill])
+        if overlapping:
+            detail = (
+                f"{assigned}, but no coverage entry names this class; {overlapping} "
+                f"{'entry' if overlapping == 1 else 'entries'} may overlap. Check the ledger "
+                "before treating it as tested or untested."
+            )
+        else:
+            detail = (
+                f"{assigned}, but no coverage entry records this class being "
+                "assessed. Treat it as unexamined, not as clean."
+            )
         gaps.append(
             {
                 "kind": "unrecorded_risk_class",
                 "risk_area": skill.replace("_", " "),
-                "detail": (
-                    f"Agent(s) {', '.join(sorted(set(agent_names)))} were assigned the "
-                    f"'{skill}' skill, but no coverage entry records this class being "
-                    "assessed. Treat it as unexamined, not as clean."
-                ),
+                "detail": detail,
             }
         )
     return gaps
@@ -388,6 +462,7 @@ def build_coverage_document(
         {
             "surface": entry.get("surface", ""),
             "risk_area": entry.get("risk_area", ""),
+            "risk_class": entry.get("risk_class", ""),
             "outcome": entry.get("outcome", ""),
             "outcome_label": OUTCOME_LABELS.get(str(entry.get("outcome", "")), ""),
             "evidence": entry.get("evidence", ""),
