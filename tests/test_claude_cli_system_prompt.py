@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from strix.agents.prompt import CACHE_POINT, render_system_prompt
 from strix.llm.claude_cli.dispatch import _system_prompt_option
 
 
@@ -42,3 +43,24 @@ def test_caller_can_unlink_and_helper_leaves_no_handle() -> None:
     assert path is not None and Path(path).exists()
     Path(path).unlink()  # caller owns cleanup; nothing else should hold the file
     assert not Path(path).exists()
+
+
+def test_scope_reaches_the_prompt_file_without_the_cache_marker() -> None:
+    prompt = render_system_prompt(
+        is_root=True,
+        system_prompt_context={
+            "authorized_targets": [
+                {"type": "repository", "value": "r", "workspace_path": "/workspace/r"}
+            ]
+        },
+    )
+    assert CACHE_POINT in prompt
+    _, path = _system_prompt_option(prompt)
+    assert path is not None
+    try:
+        written = Path(path).read_text(encoding="utf-8")
+    finally:
+        Path(path).unlink()
+    assert CACHE_POINT not in written
+    assert "- repository: r (workspace: /workspace/r)" in written
+    assert "NEVER at /workspace root" in written
