@@ -96,3 +96,10 @@ reason = "nanoid dev-only (viewer frontend build chain), fix rides next upstream
 [[IgnoredVulns]]
 id = "GHSA-fxqj-rqcc-2cmp"
 reason = "postcss dev-only (viewer frontend build chain), fix rides next upstream sync"
+
+# Pillow comes in through reportlab (PDF reports). No fixed release exists yet, and
+# neither strix nor reportlab uses ImageMath. Expires so that the fix gets picked up.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-01-31
+reason = "Pillow ImageMath crash; ImageMath is not used, no fixed release yet"
